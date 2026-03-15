@@ -9,7 +9,9 @@
 . /usr/local/etc/valheim/common
 
 debug "Running Valheim Server updater as user $USER uid $UID"
-cd /opt/steamcmd || fatal "Could not cd /opt/steamcmd"
+if ! is_arm64; then
+    cd /opt/steamcmd || fatal "Could not cd /opt/steamcmd"
+fi
 pidfile=$valheim_updater_pidfile
 next_update=$(date +%s)
 run=true
@@ -127,6 +129,15 @@ check_mod() {
 
 
 download_valheim() {
+    if is_arm64; then
+        download_valheim_depotdownloader
+    else
+        download_valheim_steamcmd
+    fi
+}
+
+
+download_valheim_steamcmd() {
     # Kill any hung steamcmd processes
     pkill -TERM steamcmd || true
     sleep 1
@@ -136,8 +147,24 @@ download_valheim() {
 }
 
 
+download_valheim_depotdownloader() {
+    # Kill any hung DepotDownloader processes
+    pkill -TERM DepotDownloader || true
+    sleep 1
+    pkill -KILL DepotDownloader || true
+    mkdir -p "$valheim_download_path"
+    local dd_args="-app 896660 -os linux -osarch 64 -dir $valheim_download_path"
+    # shellcheck disable=SC2086
+    /usr/local/bin/DepotDownloader $dd_args $DEPOTDOWNLOADER_ARGS
+}
+
+
 # This works around the `Unable to determine CPU Frequency. Try defining CPU_MHZ.` steamcmd issue (#184).
 verify_cpu_mhz() {
+    if is_arm64; then
+        debug "Skipping CPU MHz check on ARM64 (no steamcmd)"
+        return
+    fi
     local float_regex
     local cpu_mhz
     float_regex="^([0-9]+\\.?[0-9]*)\$"

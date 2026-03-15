@@ -1,19 +1,23 @@
 FROM debian:bullseye-slim AS build-env
 ENV DEBIAN_FRONTEND=noninteractive
+ARG TARGETARCH
 ARG TESTS
 ARG SOURCE_COMMIT
 ARG BUSYBOX_VERSION=1.36.1
 ARG SUPERVISOR_VERSION=4.2.5
 ARG GO_VERSION=1.24.1
+ARG BOX64_VERSION=v0.4.0
+ARG DEPOTDOWNLOADER_VERSION=3.4.0
 
 RUN apt-get update
 RUN apt-get -y install apt-utils
-RUN apt-get -y install build-essential curl git python3 python3-pip shellcheck
+RUN apt-get -y install build-essential curl git python3 python3-pip shellcheck unzip \
+    && if [ "$TARGETARCH" = "arm64" ]; then apt-get -y install cmake; fi
 
-# Install Go 1.24 manually
-RUN curl -L -o /tmp/go${GO_VERSION}.linux-amd64.tar.gz https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz \
-    && tar -C /usr/local -xzf /tmp/go${GO_VERSION}.linux-amd64.tar.gz \
-    && rm /tmp/go${GO_VERSION}.linux-amd64.tar.gz
+# Install Go (arch-aware)
+RUN curl -L -o /tmp/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz \
+    && tar -C /usr/local -xzf /tmp/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz \
+    && rm /tmp/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz
 ENV PATH=$PATH:/usr/local/go/bin
 ENV GOPATH=/go
 ENV PATH=$PATH:$GOPATH/bin
@@ -84,15 +88,54 @@ RUN if [ "${TESTS:-true}" = true ]; then \
     fi
 WORKDIR /
 RUN rm -rf /usr/local/lib/
-RUN tar xzvf /build/supervisor/dist/supervisor-*.linux-x86_64.tar.gz
-RUN tar xzvf /build/env2cfg/dist/env2cfg-*.linux-x86_64.tar.gz
-RUN tar xzvf /build/python-a2s/dist/python-a2s-*.linux-x86_64.tar.gz
+RUN tar xzvf /build/supervisor/dist/supervisor-*.linux-*.tar.gz
+RUN tar xzvf /build/env2cfg/dist/env2cfg-*.linux-*.tar.gz
+RUN tar xzvf /build/python-a2s/dist/python-a2s-*.linux-*.tar.gz
 COPY supervisord.conf /usr/local/etc/supervisord.conf
 RUN mkdir -p /usr/local/etc/supervisor/conf.d/ \
     && chmod 640 /usr/local/etc/supervisord.conf
 RUN echo "${SOURCE_COMMIT:-unknown}" > /usr/local/etc/git-commit.HEAD
 
+# Box64 - ARM64 only (x86_64 binary translator for running the Valheim server)
+WORKDIR /build/box64
+RUN if [ "$TARGETARCH" = "arm64" ]; then \
+    curl -L -o /tmp/box64.tar.gz \
+      "https://github.com/ptitSeb/box64/archive/refs/tags/${BOX64_VERSION}.tar.gz" \
+    && tar xzf /tmp/box64.tar.gz --strip-components=1 -C /build/box64 \
+    && mkdir build && cd build \
+    && cmake .. -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    && make -j$(nproc) \
+    && make install DESTDIR=/build/box64-install \
+    && rm /tmp/box64.tar.gz \
+    ; fi
 
+# DepotDownloader - ARM64 only (native ARM64 replacement for SteamCMD)
+WORKDIR /build/depotdownloader
+RUN if [ "$TARGETARCH" = "arm64" ]; then \
+    curl -L -o /tmp/dd.zip \
+      "https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_${DEPOTDOWNLOADER_VERSION}/DepotDownloader-linux-arm64.zip" \
+    && unzip /tmp/dd.zip -d /build/depotdownloader \
+    && chmod +x /build/depotdownloader/DepotDownloader \
+    && rm /tmp/dd.zip \
+    ; fi
+
+
+# x86_64 libs for box64 (arm64 only - provides system libs that box64 needs to run x86_64 binaries)
+FROM --platform=linux/amd64 debian:bullseye-slim AS amd64-libs
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get -y --no-install-recommends install \
+    libc6 \
+    libstdc++6 \
+    libgcc-s1 \
+    libsdl2-2.0-0 \
+    libcurl4 \
+    libpulse0 \
+    libatomic1 \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+
+# i386 libs for SteamCMD (amd64 only)
 FROM --platform=linux/386 debian:buster-slim AS i386-libs
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
@@ -104,12 +147,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 
-FROM debian:bullseye-slim
+# Common final base - shared by both architectures
+FROM debian:bullseye-slim AS final-base
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=build-env /usr/local/ /usr/local/
-COPY --from=i386-libs /lib/ld-linux.so.2 /lib/ld-linux.so.2
-COPY --from=i386-libs /lib/i386-linux-gnu /lib/i386-linux-gnu
-COPY --from=i386-libs /usr/lib/i386-linux-gnu /usr/lib/i386-linux-gnu
 COPY fake-supervisord /usr/bin/supervisord
 
 RUN groupadd -g "${PGID:-0}" -o valheim \
@@ -175,19 +216,40 @@ RUN groupadd -g "${PGID:-0}" -o valheim \
     && ln -s /usr/local/bin/busybox /usr/local/bin/pstree \
     && ln -s /usr/local/bin/busybox /usr/local/bin/killall \
     && ln -s /usr/local/bin/busybox /usr/local/bin/bc \
-    && curl -L -o /tmp/steamcmd_linux.tar.gz https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz \
-    && tar xzvf /tmp/steamcmd_linux.tar.gz -C /opt/steamcmd/ \
     && chown valheim:valheim /var/run/valheim \
+    && chmod 755 /usr/bin/supervisord \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+    && date --utc --iso-8601=seconds > /usr/local/etc/build.date
+
+
+# AMD64 final - SteamCMD + i386 libs
+FROM final-base AS final-amd64
+COPY --from=i386-libs /lib/ld-linux.so.2 /lib/ld-linux.so.2
+COPY --from=i386-libs /lib/i386-linux-gnu /lib/i386-linux-gnu
+COPY --from=i386-libs /usr/lib/i386-linux-gnu /usr/lib/i386-linux-gnu
+RUN curl -L -o /tmp/steamcmd_linux.tar.gz https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz \
+    && tar xzvf /tmp/steamcmd_linux.tar.gz -C /opt/steamcmd/ \
     && chown -R root:root /opt/steamcmd \
     && chmod 755 /opt/steamcmd/steamcmd.sh \
     /opt/steamcmd/linux32/steamcmd \
     /opt/steamcmd/linux32/steamerrorreporter \
-    /usr/bin/supervisord \
     && cd "/opt/steamcmd" \
     && su - valheim -c "/opt/steamcmd/steamcmd.sh +login anonymous +quit" \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
-    && date --utc --iso-8601=seconds > /usr/local/etc/build.date
+    && rm -rf /tmp/* /var/tmp/*
 
+
+# ARM64 final - box64 + DepotDownloader + x86_64 system libs
+FROM final-base AS final-arm64
+COPY --from=build-env /build/box64-install/usr/local/ /usr/local/
+COPY --from=build-env /build/depotdownloader/ /opt/depotdownloader/
+COPY --from=amd64-libs /lib/x86_64-linux-gnu/ /usr/lib/x86_64-linux-gnu/
+COPY --from=amd64-libs /lib64/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+RUN ln -s /opt/depotdownloader/DepotDownloader /usr/local/bin/DepotDownloader
+
+
+# Select the correct final stage based on target architecture
+ARG TARGETARCH
+FROM final-${TARGETARCH}
 EXPOSE 2456-2458/udp
 EXPOSE 9001/tcp
 EXPOSE 80/tcp

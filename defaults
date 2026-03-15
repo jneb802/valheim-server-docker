@@ -35,8 +35,10 @@ STEAMCMD_ARGS=${STEAMCMD_ARGS-validate}
 
 # Public Test
 PUBLIC_TEST=${PUBLIC_TEST:-false}
+DEPOTDOWNLOADER_ARGS=${DEPOTDOWNLOADER_ARGS:-}
 if [ "$PUBLIC_TEST" = true ]; then
     STEAMCMD_ARGS="$STEAMCMD_ARGS -beta public-test -betapassword yesimadebackups"
+    DEPOTDOWNLOADER_ARGS="$DEPOTDOWNLOADER_ARGS -branch public-test -betapassword yesimadebackups"
 fi
 
 # Crossplay

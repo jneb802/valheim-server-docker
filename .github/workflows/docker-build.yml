@@ -101,6 +101,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -124,8 +127,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: |
-            ghcr.io/lloesche/valheim-server
-            lloesche/valheim-server
+            ghcr.io/jneb802/valheim-server
+            jneb802/valheim-server
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
@@ -133,22 +136,22 @@ jobs:
           labels: |
             org.opencontainers.image.title=valheim-server
             org.opencontainers.image.description=Valheim Server
-            org.opencontainers.image.url=https://github.com/lloesche/valheim-server-docker
-            org.opencontainers.image.source=https://github.com/lloesche/valheim-server-docker
+            org.opencontainers.image.url=https://github.com/jneb802/valheim-server-docker
+            org.opencontainers.image.source=https://github.com/jneb802/valheim-server-docker
             org.opencontainers.image.version=${{ github.sha }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
-            org.opencontainers.image.documentation=https://github.com/lloesche/valheim-server-docker/blob/main/README.md
+            org.opencontainers.image.documentation=https://github.com/jneb802/valheim-server-docker/blob/main/README.md
           annotations: |
             org.opencontainers.image.description=Valheim Server
-            org.opencontainers.image.source=https://github.com/lloesche/valheim-server-docker
+            org.opencontainers.image.source=https://github.com/jneb802/valheim-server-docker
             org.opencontainers.image.licenses=Apache-2.0
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           build-args: SOURCE_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}

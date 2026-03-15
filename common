@@ -5,6 +5,19 @@
 trap ':' USR1
 just_started=${just_started:-true}
 
+# Architecture detection
+is_arm64() {
+    [ "$(uname -m)" = "aarch64" ]
+}
+
+if is_arm64; then
+    EXEC_PREFIX="box64"
+    export BOX64_DYNAREC=0
+    export BOX64_LOG=1
+else
+    EXEC_PREFIX=""
+fi
+
 # We are creating the following directory structure
 # /opt/valheim/
 #         |___/dl/            <= downloads happen in here
